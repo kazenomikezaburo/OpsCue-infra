@@ -7,7 +7,7 @@ future scope, not implemented here.
 
 ## Current state
 
-Bootstrap documentation only. No privileged launcher is adopted or executed.
+main contains bootstrap documentation. This branch adds unadopted static control code; see docs/IMPLEMENTATION.md. No privileged launcher is adopted or executed.
 Implementation changes use dedicated branches and Draft PRs. After this initial
 commit, direct pushes to main, merging and changing protection require separate
 PM authority. Two eligible non-author human approvals are required for important
