@@ -7,6 +7,7 @@ from hashlib import sha256
 from .approval import fields, require, hex_value, instant, PATHS
 
 PROFILES = {
+    'os-probe': ('synthetic/probe.txt',),
     'ci2c': PATHS,
     'ci3': ('scripts/ci3/validate-input.mjs', 'scripts/ci3/validate-input.test.mjs'),
 }

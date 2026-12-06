@@ -121,13 +121,13 @@ jobs:
               compile(path.read_bytes(),str(path),'exec')
           print('Python/Bash syntax OK',flush=True)
           sys.path.insert(0,str(root))
-          for pattern, expected in (('test_control.py',15),('test_shared.py',10)):
+          for pattern, expected in (('test_control.py',15),('test_shared.py',24)):
               suite = unittest.defaultTestLoader.discover('tests',pattern=pattern)
               need(suite.countTestCases() == expected,'test inventory ' + pattern)
               result = unittest.TextTestRunner(verbosity=2).run(suite)
               need(result.wasSuccessful() and result.testsRun == expected and not result.skipped
                    and not result.expectedFailures and not result.unexpectedSuccesses,'test outcome ' + pattern)
-          print('STATIC_SYNTHETIC_PASS: original=15 shared=10 executionAuthorized:false',flush=True)
+          print('STATIC_SYNTHETIC_PASS: original=15 shared=10 connection=14 executionAuthorized:false',flush=True)
           PY
 # No secrets, id-token, Environment, artifacts, cache, package scripts, candidate
 # shell execution, reusable-workflow entry, or privileged/deployment follow-up.

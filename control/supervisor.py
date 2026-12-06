@@ -17,7 +17,7 @@ def host_child(status_text):
 
 def supervise(adapter, mode):
     """Adapter launch identity must originate from the trusted status FD, not PR output."""
-    require(mode in ('normal', 'forced'), 'MODE')
+    require(mode in ('normal', 'forced','os-normal','os-forced','file-violation','network-violation'), 'MODE')
     handle = adapter.launch(mode)
     observation = None
     try:
@@ -25,16 +25,25 @@ def supervise(adapter, mode):
         require(observation['pid_namespace'] != observation['host_pid_namespace'], 'PID_NAMESPACE')
         require(observation['network_namespace'] != observation['host_network_namespace'], 'NETWORK_NAMESPACE')
         adapter.release_boot(handle)
-        port = 5178 if mode == 'normal' else 5179
+        violation = mode in ('file-violation','network-violation')
+        if violation:
+            require(adapter.wait(handle) == 1, 'VIOLATION_EXIT')
+            require(adapter.wait_no_processes(observation), 'DESCENDANTS_REMAIN')
+            require(not adapter.listener(observation,5178) and not adapter.listener(observation,5179), 'LISTENER_REMAINS')
+            return {'observed': True, 'executionAuthorized': False, 'mode': mode}
+        port = 5178 if mode in ('normal','os-normal') else 5179
         require(adapter.wait_listener(observation, port), 'LISTENER_NOT_OBSERVED')
         adapter.release_tests(handle)
         result = adapter.wait(handle)
-        require(result == (0 if mode == 'normal' else 124), 'EXIT_STATUS')
+        require(result == (0 if mode in ('normal','os-normal') else 124), 'EXIT_STATUS')
         require(adapter.wait_no_processes(observation), 'DESCENDANTS_REMAIN')
         require(not adapter.listener(observation, port), 'LISTENER_REMAINS')
         return {'observed': True, 'executionAuthorized': False, 'mode': mode}
     except Exception:
         adapter.abort(handle)
+        if observation is not None:
+            require(adapter.wait_no_processes(observation), 'ABORT_DESCENDANTS_REMAIN')
+            require(not adapter.listener(observation,5178) and not adapter.listener(observation,5179), 'ABORT_LISTENER_REMAINS')
         raise
     finally:
         if observation is not None:
@@ -57,6 +66,16 @@ class LinuxObserver:
         except Exception:
             os.close(fd)
             raise
+
+    def verify_input_mounts(self, pid, paths):
+        lines = (Path('/proc') / str(pid) / 'mountinfo').read_text().splitlines()
+        mounts = {line.split()[4]:line.split() for line in lines}
+        evidence = {}
+        for path in paths:
+            require(path in mounts and 'ro' in mounts[path][5].split(','), 'INPUT_MOUNT_WRITABLE')
+            evidence[path] = mounts[path][0]
+        require(bool(evidence), 'INPUT_MOUNT_ABSENT')
+        return evidence
 
     def processes(self, observation):
         found = []

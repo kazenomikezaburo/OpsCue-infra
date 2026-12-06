@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # This coordinator is trusted control code, not copied from a product PR.
 set -euo pipefail
-export PYTHONPATH=/control
+export PYTHONPATH=/control PYTHONDONTWRITEBYTECODE=1
 /usr/bin/python3 -m control.isolation
-if [[ "$CONTROL_MODE" == forced ]]; then
+if [[ "$CONTROL_MODE" == forced || "$CONTROL_MODE" == os-forced || "$CONTROL_MODE" == os-normal ]]; then
   exec /usr/bin/python3 -m control.timeout_probe
 fi
 if [[ "$CONTROL_MODE" != normal ]]; then exit 73; fi

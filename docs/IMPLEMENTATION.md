@@ -41,8 +41,7 @@ toolchain and candidate trees; make staging immutable/root-owned; recheck freshn
 and close TOCTOU gaps. The low-level driver is not an authorization validator.
 Its root-only methods are intentionally unreachable from this unadopted CLI.
 
-No GitHub context acquisition, sensitive approval persistence, remote Git transport,
-dependency installation, Environment gate or authorized CLI orchestration is wired.
+Existing-file connection adapters now implement signed context verification, private ledger/CAS interfaces, sealed input handling and pre-release Environment/lease checks; see ACCEPTANCE.md. No private service, token request, remote object transport, dependency installation or authorized CLI entry is connected.
 Public synthetic examples cannot authenticate an approval. Sensitive records never
 belong in this public repo. Unknown/duplicate runs require new independent approval.
 CI-3 must reuse the same boundary after adoption, not add a PR-side Bash launcher.
@@ -50,7 +49,7 @@ CI-3 must reuse the same boundary after adoption, not add a PR-side Bash launche
 ## Static/synthetic verification only
 
 Run `python -B -m unittest discover -s tests -v` and Bash `-n` on the two shell files.
-Tests use fake Git runners, fake supervisor adapters and synthetic temporary files.
+Tests use fake Git runners, fake supervisor adapters and synthetic temporary files. Existing25 plus14 connection cases include a published public RSA signature verified with the existing OpenSSL library; no real keys or token credentials are used.
 They never call LinuxDriver, sudo, bwrap, namespaces, the timeout probe, a browser,
 network transport, DB/Auth/SQL, package installation or a cloud target. Python
 syntax is compiled in memory. Imports define the OS adapter but tests never

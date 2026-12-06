@@ -71,3 +71,186 @@ def verify_objects(objects, manifest):
         require(sha256(blob['content']).hexdigest() == expected['sha256'], 'OBJECT_HASH')
         verified.append((expected['path'].rsplit('/', 1)[1], blob['content']))
     return tuple(verified)
+
+# Connection adapters below are unreachable from the public refusing CLI.
+import base64
+import ctypes
+import json
+import os
+from threading import Lock
+
+def json_object(raw):
+    require(type(raw) is bytes and len(raw) <= 131072, 'JSON_SIZE')
+    def unique(pairs):
+        result = {}
+        for key, value in pairs:
+            require(key not in result, 'DUPLICATE_JSON')
+            result[key] = value
+        return result
+    value = json.loads(raw, object_pairs_hook=unique,
+                       parse_constant=lambda _: require(False, 'JSON_CONSTANT'))
+    require(type(value) is dict, 'JSON_OBJECT')
+    return value
+
+def unbase64(value):
+    require(type(value) is str and 0 < len(value) <= 32768
+            and re.fullmatch('[A-Za-z0-9_-]+', value), 'BASE64')
+    decoded = base64.urlsafe_b64decode(value + '=' * (-len(value) % 4))
+    require(base64.urlsafe_b64encode(decoded).decode().rstrip('=') == value, 'BASE64')
+    return decoded
+
+def verify_rs256(jwk, message, signature):
+    """OpenSSL EVP verifies public RSA signatures; no signing/key generation."""
+    require(jwk.get('kty') == 'RSA' and jwk.get('e') == 'AQAB', 'RSA_KEY')
+    n, e = unbase64(jwk['n']), unbase64(jwk['e'])
+    require(256 <= len(n) <= 512 and n[0] >= 128
+            and len(signature) == len(n), 'RSA_SIZE')
+    def der(tag, body):
+        length = len(body)
+        size = length.to_bytes((length.bit_length()+7)//8 or 1, 'big')
+        return bytes([tag]) + (bytes([length]) if length < 128 else bytes([128+len(size)])+size) + body
+    def integer(raw):
+        return der(2, (b'\0' if raw[0] & 128 else b'') + raw)
+    rsa = der(48, integer(n) + integer(e))
+    encoded = der(48, bytes.fromhex('300d06092a864886f70d0101010500') + der(3, b'\0' + rsa))
+    # Toolchain policy must cover this library and Python before adopting the adapter.
+    path = ('C:/Program Files/Git/mingw64/bin/libcrypto-3-x64.dll' if os.name == 'nt'
+            else '/usr/lib/x86_64-linux-gnu/libcrypto.so.3')
+    lib = ctypes.CDLL(path)
+    pointer, size_t = ctypes.c_void_p, ctypes.c_size_t
+    lib.d2i_PUBKEY.argtypes = [pointer, ctypes.POINTER(pointer), ctypes.c_long]
+    lib.d2i_PUBKEY.restype = pointer
+    lib.EVP_MD_CTX_new.restype = pointer
+    lib.EVP_sha256.restype = pointer
+    lib.EVP_DigestVerifyInit.argtypes = [pointer,pointer,pointer,pointer,pointer]
+    lib.EVP_DigestVerify.argtypes = [pointer,pointer,size_t,pointer,size_t]
+    lib.EVP_MD_CTX_free.argtypes = [pointer]
+    lib.EVP_PKEY_free.argtypes = [pointer]
+    buffer = ctypes.create_string_buffer(encoded)
+    cursor = pointer(ctypes.addressof(buffer))
+    key = lib.d2i_PUBKEY(None, ctypes.byref(cursor), len(encoded))
+    context = lib.EVP_MD_CTX_new()
+    try:
+        require(key and context, 'RSA_PARSE')
+        require(lib.EVP_DigestVerifyInit(context,None,lib.EVP_sha256(),None,key) == 1, 'RSA_INIT')
+        require(lib.EVP_DigestVerify(context,signature,len(signature),message,len(message)) == 1, 'SIGNATURE')
+    finally:
+        if context: lib.EVP_MD_CTX_free(context)
+        if key: lib.EVP_PKEY_free(key)
+
+class GitHubIdentity:
+    """Read-only origin-pinned transport. No token request or credential lookup."""
+    JWKS = 'https://token.actions.githubusercontent.com/.well-known/jwks'
+
+    def __init__(self, fetch=None):
+        self.fetch = fetch
+
+    def authenticate(self, token, policy, now):
+        from .shared import check_claims
+        require(callable(self.fetch), 'IDENTITY_TRANSPORT_DISCONNECTED')
+        require(type(token) is str and len(token) <= 32768 and token.count('.') == 2, 'JWT')
+        head, body, signature = token.split('.')
+        header = json_object(unbase64(head))
+        require(set(header) <= {'alg','typ','kid'} and header.get('alg') == 'RS256'
+                and header.get('typ') == 'JWT' and type(header.get('kid')) is str
+                and 0 < len(header['kid']) <= 128, 'JOSE')
+        jwks = json_object(self.fetch(self.JWKS))
+        require(type(jwks.get('keys')) is list and len(jwks['keys']) <= 20, 'JWKS')
+        keys = [key for key in jwks['keys'] if key.get('kid') == header['kid']]
+        require(len(keys) == 1 and keys[0].get('use') == 'sig'
+                and keys[0].get('alg') == 'RS256', 'JWKS_KEY')
+        verify_rs256(keys[0], (head+'.'+body).encode('ascii'), unbase64(signature))
+        claims = json_object(unbase64(body))
+        for key in ('repository_id','actor_id','run_id','run_attempt'):
+            require(type(claims.get(key)) is str and re.fullmatch('[1-9][0-9]{0,19}',claims[key]), 'CLAIM_ID')
+        require(claims.get('repository') == 'kazenomikezaburo/OpsCue-infra'
+                and claims['repository'] == policy['repository'], 'REPOSITORY')
+        url = 'https://api.github.com/repos/kazenomikezaburo/OpsCue-infra/actions/runs/' + claims['run_id']
+        run = json_object(self.fetch(url))
+        api = dict(repository=run['repository']['full_name'], repository_id=str(run['repository']['id']),
+                   actor=run['actor']['login'],actor_id=str(run['actor']['id']),
+                   run_id=str(run['id']),run_attempt=str(run['run_attempt']),
+                   event_name=run['event'],ref='refs/heads/'+run['head_branch'],
+                   workflow_ref=policy['repository']+'/'+run['path']+'@refs/heads/'+run['head_branch'],
+                   workflow_sha=run['head_sha'],triggering_actor_id=str(run['triggering_actor']['id']))
+        check_claims(claims,api,policy,now)
+        require(claims.get('environment') == 'opscue-protected-execution', 'ENVIRONMENT')
+        return claims
+
+def public_github_get(url):
+    """No redirects, proxies, credentials, caller headers, or arbitrary origin."""
+    import urllib.request
+    require(url == GitHubIdentity.JWKS or re.fullmatch(
+        r'https://api\.github\.com/repos/kazenomikezaburo/OpsCue-infra/actions/runs/[1-9][0-9]{0,19}',url), 'FETCH_ORIGIN')
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *_args, **_kwargs):
+            raise Refused('FETCH_REDIRECT')
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+    request = urllib.request.Request(url,headers={'Accept':'application/json','User-Agent':'OpsCue-static-control'})
+    with opener.open(request,timeout=10) as response:
+        require(response.status == 200 and response.url == url, 'FETCH_STATUS')
+        body = response.read(131073)
+        require(len(body) <= 131072, 'FETCH_SIZE')
+        return body
+
+class PrivateLedger:
+    """Trusted private backend contract; defaults disconnected. No service is built.
+
+    Backend must authenticate reads and atomically consume record/run/attempt/JTI
+    with durable compare-and-swap, returning an opaque lease bound to all fields.
+    Read failures/timeouts/ambiguous CAS outcomes are never retried.
+    """
+    def __init__(self, backend=None):
+        self.backend = backend
+
+    def read(self, record_id):
+        require(self.backend is not None, 'LEDGER_DISCONNECTED')
+        return self.backend.read_authenticated(record_id)
+
+    def reserve(self, record, claims, revision):
+        require(self.backend is not None, 'LEDGER_DISCONNECTED')
+        lease = self.backend.reserve_once(record['record_id'],claims['run_id'],
+                                          claims['run_attempt'],claims['jti'],revision)
+        require(lease is not None, 'LEDGER_RESERVATION')
+        self.backend.check_lease(lease,record,claims)
+        return lease
+
+    def check_bootstrap(self, digest):
+        require(self.backend is not None and callable(getattr(self.backend,'check_bootstrap',None))
+                and hex_value(digest,64), 'BOOTSTRAP_DISCONNECTED')
+        self.backend.check_bootstrap(digest)
+
+    def recheck(self, lease, record, claims):
+        require(self.backend is not None and lease is not None, 'LEDGER_DISCONNECTED')
+        self.backend.check_lease(lease,record,claims)
+
+class SyntheticAtomicLedger:
+    """In-process atomic contract test backend ONLY, never accepted for execution."""
+    synthetic_only = True
+    def __init__(self, record):
+        self._lock = Lock()
+        self._record = json.loads(json.dumps(record))
+        self._revision = 0
+        self._used = set()
+        self._leases = {}
+
+    def read_authenticated(self, record_id):
+        with self._lock:
+            require(record_id == self._record['record_id'], 'LEDGER_RECORD')
+            return json.loads(json.dumps(self._record)), self._revision
+
+    def reserve_once(self, record_id, run_id, attempt, jti, revision):
+        with self._lock:
+            keys = (('record',record_id),('run',run_id,attempt),('jti',jti))
+            require(revision == self._revision and attempt == '1'
+                    and not any(key in self._used for key in keys), 'LEDGER_CAS')
+            self._used.update(keys)
+            self._revision += 1
+            lease = str(self._revision)
+            self._leases[lease] = (record_id,run_id,attempt,jti)
+            return lease
+
+    def check_lease(self, lease, record, claims):
+        with self._lock:
+            require(self._leases.get(lease) == (record['record_id'],claims['run_id'],
+                    claims['run_attempt'],claims['jti']), 'LEDGER_LEASE')
