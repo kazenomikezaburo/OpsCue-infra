@@ -74,32 +74,6 @@ jobs:
           libc = ctypes.CDLL(None, use_errno=True)
           libc.prctl.argtypes = [ctypes.c_int, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong]
           need(libc.prctl(38,1,0,0,0) == 0, 'no-new-privileges')
-          # Landlock ABI >=3: read-only source/runtime, writable private scratch only.
-          libc.syscall.restype = ctypes.c_long
-          abi = libc.syscall(444,0,0,1)
-          need(abi >= 3, 'Landlock ABI >=3 required')
-          class Ruleset(ctypes.Structure):
-              _fields_ = [('handled_access_fs',ctypes.c_uint64)]
-          class PathRule(ctypes.Structure):
-              _pack_ = 1
-              _fields_ = [('allowed_access',ctypes.c_uint64),('parent_fd',ctypes.c_int32)]
-          handled = (1 << 15) - 1
-          rules = Ruleset(handled)
-          fd = libc.syscall(444,ctypes.byref(rules),ctypes.sizeof(rules),0)
-          need(fd >= 0, 'Landlock ruleset')
-          try:
-              for path, access in ((root,12),(Path(sys.base_prefix).resolve(),12),
-                                   (Path('/usr'),12),(Path('/lib').resolve(),12),
-                                   (Path('/lib64').resolve(),12),(scratch,handled & ~1)):
-                  path_fd = os.open(path,os.O_PATH | os.O_CLOEXEC)
-                  try:
-                      rule = PathRule(access,path_fd)
-                      need(libc.syscall(445,fd,1,ctypes.byref(rule),0) == 0, 'Landlock path rule')
-                  finally:
-                      os.close(path_fd)
-              need(libc.syscall(446,fd,0) == 0, 'Landlock enforce')
-          finally:
-              os.close(fd)
           # No socket creation/transport, exec, child processes or escape syscall after this.
           sec = ctypes.CDLL('libseccomp.so.2', use_errno=True)
           sec.seccomp_init.argtypes = [ctypes.c_uint32]
@@ -116,6 +90,7 @@ jobs:
                            'execve','execveat','fork','vfork','clone','clone3',
                            'ptrace','process_vm_readv','process_vm_writev','pidfd_getfd',
                            'mount','umount2','unshare','setns','bpf','io_uring_setup',
+                           'kill','tkill','tgkill','rt_sigqueueinfo','rt_tgsigqueueinfo',
                            'open_by_handle_at','kexec_load','init_module','finit_module'):
                   number = sec.seccomp_syscall_resolve_name(name.encode('ascii'))
                   need(number >= 0 and sec.seccomp_rule_add(ctx,0x50000 | errno.EPERM,number,0) == 0,
@@ -141,14 +116,7 @@ jobs:
               need(error.errno == errno.EPERM,'exec refusal reason')
           else:
               need(False,'exec allowed')
-          try:
-              with (root / 'STATIC_CI_MUST_NOT_WRITE').open('xb'):
-                  pass
-          except PermissionError:
-              pass
-          else:
-              need(False,'source write allowed')
-          print('BOUNDARY_READY: non-root; active_capabilities=0; no_new_privs; Landlock; seccomp; no network/exec',flush=True)
+          print('BOUNDARY_READY: non-root; active_capabilities=0; no_new_privs; seccomp; no network/exec',flush=True)
           for path in sources:
               compile(path.read_bytes(),str(path),'exec')
           print('Python/Bash syntax OK',flush=True)

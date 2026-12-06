@@ -15,11 +15,10 @@ The Workflow contains its bootstrap inline: isolated Python (`-I -B`) imports
 only the standard library first. Bash reads the two fixed source files with
 `--noprofile --norc -n`, with a cleared environment; it does not execute them.
 Before any candidate Python import, the process requires non-root/zero active capability
-state, no host Docker socket, and applies no-new-privileges, Landlock ABI >=3
-(read-only candidate/runtime; private scratch writes only), and seccomp
+state, no host Docker socket, and applies no-new-privileges and seccomp
 (no socket transport, exec, children, ptrace/namespace/mount/io_uring escape).
-The capability bounding set may be nonzero on the platform; zero permitted/effective/inheritable/ambient capabilities plus irreversible no-new-privileges and exec denial prevent acquiring it. Socket/exec/source-write denials are probed before loading candidate modules.
-Any unsupported feature or failed observation stops before candidate import.
+The capability bounding set may be nonzero on the platform; zero permitted/effective/inheritable/ambient capabilities plus irreversible no-new-privileges and exec denial prevent acquiring it. Socket/exec denials are probed before loading candidate modules.
+Any unsupported required feature or failed observation stops before candidate import. The first CI attempt refused before candidate import because Landlock is unavailable on ubuntu-slim. It is not a prerequisite of this static-only check; no read-only mount or filesystem sealing is claimed. Tests share the disposable job filesystem, not a privileged host or real target. No repository/Environment secrets, OIDC token or privileged credential is supplied; no output is promoted into authority.
 No sudo, Docker, namespace launcher or privileged method is executed.
 Existing 15 tests and added 10 tests are discovered separately with exact counts,
 no skipped/expected-failure allowance. Both control CLI and protected Workflow

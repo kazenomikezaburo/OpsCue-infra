@@ -3,7 +3,7 @@
 The source is on an implementation branch. The main branch contains bootstrap
 documents only. Neither merging, deployment nor privileged execution is performed.
 `control.cli` and the manual Workflow both unconditionally refuse with exit 78.
-No PR-triggered Workflow, Environment, secret, provisioning or model run is wired.
+The protected Workflow has no PR trigger, Environment, secret, provisioning or model run. A separate nonprivileged static/synthetic check is described in [acceptance preparation](ACCEPTANCE.md).
 
 ## Implemented source
 
