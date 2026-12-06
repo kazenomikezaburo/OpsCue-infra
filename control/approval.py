@@ -254,3 +254,54 @@ class SyntheticAtomicLedger:
         with self._lock:
             require(self._leases.get(lease) == (record['record_id'],claims['run_id'],
                     claims['run_attempt'],claims['jti']), 'LEDGER_LEASE')
+
+# Strict one-off OS packet: comparison never authorizes execution.
+import math
+
+def validate_os_packet(raw, expected_digest, runtime, now):
+    require(type(raw) is bytes and len(raw) <= 131072 and hex_value(expected_digest,64)
+            and sha256(raw).hexdigest() == expected_digest, 'PACKET_DIGEST')
+    packet = json_object(raw)
+    fields(packet, ('scope','run_id','attempt','operator_id','approver_id','issued_at','expires_at',
+                    'control_sha','control_archive_digest','image_digest','kernel_digest',
+                    'bootstrap_digest','toolchain_digest','command_digest','runner','job_count',
+                    'budget_seconds','automatic_retry','record_id'))
+    require(type(runtime) is dict and type(now) in (int,float) and math.isfinite(now), 'RUNTIME')
+    for key in ('run_id','operator_id','approver_id'):
+        require(type(packet[key]) is str and re.fullmatch(r'[1-9][0-9]{0,19}',packet[key]), 'PACKET_ID')
+        require(packet[key] == runtime[key], 'RUNTIME_BINDING')
+    require(type(packet['attempt']) is int and packet['attempt'] == 1
+            and type(runtime['attempt']) is int and runtime['attempt'] == 1, 'PACKET_ATTEMPT')
+    require(packet['operator_id'] != packet['approver_id']
+            and packet['approver_id'] == runtime['pm_id'], 'PACKET_APPROVER')
+    require(packet['scope'] == 'synthetic-os-primitives-only'
+            and packet['runner'] == 'ubuntu-24.04'
+            and type(packet['job_count']) is int and packet['job_count'] == 1
+            and type(packet['budget_seconds']) is int and packet['budget_seconds'] == 1200
+            and packet['automatic_retry'] is False, 'PACKET_SCOPE')
+    require(runtime.get('runner') == packet['runner']
+            and type(runtime.get('job_count')) is int and runtime['job_count'] == 1
+            and type(runtime.get('budget_seconds')) is int and runtime['budget_seconds'] == 1200
+            and runtime.get('automatic_retry') is False, 'RUNTIME_SCOPE')
+    for key in ('issued_at','expires_at'):
+        require(type(packet[key]) in (int,float) and math.isfinite(packet[key]), 'PACKET_TIME')
+    require(packet['issued_at'] <= now < packet['expires_at']
+            and 0 < packet['expires_at'] - packet['issued_at'] <= 1200, 'PACKET_EXPIRED')
+    require(type(packet['record_id']) is str and re.fullmatch(r'[A-Za-z0-9_-]{1,64}',packet['record_id']), 'PACKET_RECORD')
+    for key in ('control_sha','control_archive_digest','image_digest','kernel_digest',
+                'bootstrap_digest','toolchain_digest','command_digest'):
+        require(hex_value(packet[key],40 if key=='control_sha' else 64)
+                and packet[key] == runtime[key], 'PACKET_PIN')
+    return packet
+
+def consume_os_packet(ledger, packet, packet_digest):
+    """One authenticated durable transaction; a local VM marker is not authority."""
+    require(isinstance(ledger,PrivateLedger) and ledger.backend is not None
+            and not getattr(ledger.backend,'synthetic_only',False), 'OS_LEDGER_DISCONNECTED')
+    backend = ledger.backend
+    require(callable(getattr(backend,'consume_os_once',None))
+            and callable(getattr(backend,'check_os_lease',None)), 'OS_LEDGER_DISCONNECTED')
+    lease = backend.consume_os_once(dict(packet),packet_digest)
+    require(lease is not None, 'OS_RESERVATION_UNKNOWN')
+    backend.check_os_lease(lease,dict(packet),packet_digest)
+    return lease

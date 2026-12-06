@@ -20,7 +20,7 @@ state, no host Docker socket, and applies no-new-privileges and seccomp
 The capability bounding set may be nonzero on the platform; zero permitted/effective/inheritable/ambient capabilities plus irreversible no-new-privileges and exec denial prevent acquiring it. Socket/exec denials are probed before loading candidate modules.
 Any unsupported required feature or failed observation stops before candidate import. The first CI attempt refused before candidate import because Landlock is unavailable on ubuntu-slim. It is not a prerequisite of this static-only check; no read-only mount or filesystem sealing is claimed. Tests share the disposable job filesystem, not a privileged host or real target. No repository/Environment secrets, OIDC token or privileged credential is supplied; no output is promoted into authority.
 No sudo, Docker, namespace launcher or privileged method is executed.
-Existing 15 tests and added 10 tests are discovered separately with exact counts,
+Existing39 tests (15+10+14) are preserved;12 OS-blocker negative cases bring the total to51, discovered as15+36 with exact counts,
 no skipped/expected-failure allowance. Both control CLI and protected Workflow
 continue refusing. CI does not instantiate LinuxDriver or run browsers.
 
@@ -148,174 +148,225 @@ DEC-13 remains unactivated; real DB and product browser execution are separate g
 
 ## First synthetic OS acceptance: approval packet (UNAPPROVED)
 
-This first experiment tests OS primitives with trusted synthetic control/probe
-bytes only, not product code, browser, application keys, DB, Auth, cloud or a
-production ledger. It does not accept the full GitHub/private-ledger connection.
-No supplied value is allowed to stand for an actual digest.
+Candidate: GitHub Public standard `ubuntu-24.04` x64 VM, one job, maximum
+20 minutes, attempt1 only, no automatic rerun. No Windows/legacy connection,
+product code, browser, DB, application credentials, package installation or paid
+runner. No VM is created or privileged code executed in this change.
 
-| Field | Required before execution |
-| --- | --- |
-| Control commit | Exact reviewed Infra commit from this PR, frozen in PM approval; no branch name |
-| Toolchain | Full content manifest/hash of Linux Python, standard library, ELF loader/libraries, bash/setpriv and required probe dependencies; no Node/Chromium |
-| Bootstrap | Independently verified ephemeral Linux image/kernel/root Python/OpenSSL/timeout/unshare/ip/bwrap/nsenter/ss versions and file hashes; free runner only |
-| Inputs | Exactly synthetic `/work/probe.txt`; ordered SHA256 manifest, no product refs |
-| Operator / approver | Assigned different people; PM approver; Write acceptance and Environment approval verified separately |
-| Run / attempt / expiry | Actual single run ID, attempt 1, bounded UTC expiry; no automatic rerun |
-| Private evidence | PM-managed grant hash, consumed-run record, command hash, source/toolchain hashes, namespace/mount observations, exit and cleanup results; never public approval records |
+The command below is a **closed preparation template**, not execution approval.
+The public CLI remains exit78. The protected Workflow still immediately refuses,
+with its maximum now20 minutes. No adoption or refusal release is performed.
 
-Actual Linux artifacts/hashes, operator/run/expiry and the one-off approval are
-**not supplied**. The OS command is therefore not executable/approved now.
-Do not use the mutable ubuntu-slim static-test image as a privileged OS baseline.
-Use a separate disposable, PM-approved Linux VM; outer supervisor root only,
-runtime UID/GID65534, all capabilities dropped, no-new-privileges, private PID/
-network/mount namespaces, loopback only, synthetic output only. Package
-installation/acquisition needs a separately enumerated origin/digest plan;
-the command below performs no download or dependency installation.
+The five blocker changes reuse existing files:
+1. `trusted_open/trusted_read`: bounded read through held parent/file FDs,
+   O_NOFOLLOW/O_NONBLOCK, root ownership and no group/other writes, before/after
+   inode/size/timestamp checks. The command imports only a kernel-sealed ZIP FD
+   with an independently approved SHA256; no packet-selected Python path/import.
+2. `validate_os_packet`: exact schema, duplicate/nonfinite JSON refusal, numeric
+   IDs, exact integer attempt1, PM/operator separation, expiry window <=1200s,
+   nonzero full SHA/digests and independent runtime equality. Packet values cannot
+   select filesystem paths, adapter modules, callbacks or command fragments.
+3. `consume_os_packet`: authenticated `verify_os_runtime` plus one durable
+   `consume_os_once` transaction over the entire packet and its digest, followed
+   by lease validation before data acquisition/resources and every release.
+   No local marker, retry, refund or synthetic backend is accepted as authority.
+4. `AcceptanceDeadline`: a verified outside-test-process hard-stop/disposal
+   schedule is mandatory before consumption/cases. Local monotonic/lease checks
+   supplement it. GNU timeout encloses bootstrap+all cases (TERM1140s/KILL+5s),
+   and the adopted job must be cancelled by the platform at20 minutes. SIGTERM
+   becomes a failure path with bounded best-effort evidence; SIGKILL cannot run
+   Python finally, so the outside schedule must survive it. Missing scheduling
+   or verification capability means refusal, never a local-timer fallback.
+5. `PrivateEvidence/run_os_acceptance`: root0700 pinned directory and relative
+   exclusive0600 files, complete writes/fsync, failure fallback to a private
+   outside controller, handle closing after preservation, disposal requested in
+   finally even after failed arming/reservation/storage. Only the exact injected
+   observation-denial exception is expected; unrelated failures stop all cases.
+   No automatic evidence deletion. A disposal request is **not** proof of VM
+   disposal: acceptanceComplete remains false pending independent confirmation.
 
-Proposed full one-off command template (not run; UNSET digest refuses immediately).
-PM must stamp the final commit/digests/command and explicitly authorize this
-OS-only call; it does not unlock `control.cli.main` or adopt the Workflow.
-The root-owned private packet is data, not an imported Python adapter or shell.
-Its `files` entries contain absolute source locations of pre-provisioned public
-artifacts, plus the same role/path/mode/sha256 manifest used by SealedBundle.
-The packet itself and runtime artifact locations belong outside this public repo.
+The private packet has exactly these fields (no real example record is public):
+`scope,run_id,attempt,operator_id,approver_id,issued_at,expires_at,control_sha,
+control_archive_digest,image_digest,kernel_digest,bootstrap_digest,
+toolchain_digest,command_digest,runner,job_count,budget_seconds,automatic_retry,
+record_id`. IDs are decimal strings1..20 digits, no leading zero; attempt/job_count
+are integer1; budget_seconds is integer1200; automatic_retry is false. Times are
+finite Unix seconds with issued_at<=now<expires_at and window<=1200s. Scope is
+synthetic-os-primitives-only, runner is ubuntu-24.04. Digests must be measured
+actual values, independently tied to the approved artifact/run by the private
+backend, not self-reported by the packet.
+
+Before execution PM must provide/freeze: reviewed control commit and stored ZIP
+digest with authenticated commit provenance; actual Linux image/kernel/bootstrap/
+toolchain hashes and complete bootstrap/ELF/library closure; exact command hash;
+distinct operator/PM approver; actual run ID/attempt1/expiry; authenticated private
+runtime/ledger connection; outside deadline/disposal adapter; private evidence
+target and retrieval policy; confirmed JPY0. The mutable runner label alone is
+not an image pin. No artifact, hash, adapter or run assignment is supplied now.
+
+`command_digest` is SHA256 of the approved UTF-8/LF shell command with **only**
+the EXPECTED_PACKET_SHA256 assignment normalized to the UNSET literal below.
+The independent packet/command approval covers the final literal separately;
+this avoids a circular packet-hash/command-hash definition. The trusted runtime
+adapter verifies the actual frozen Workflow/command and digests; packet equality
+alone does not authenticate them.
+
+The bootstrap Python, stdlib, sudo, timeout, kernel and base image are the trusted
+computing base and must be verified independently before sudo. After fixed hash
+verification, the ZIP's CONTROL_SHA marker is an additional consistency check,
+not proof of Git provenance. Stored members only, bounded size/count, no duplicate,
+symlink, bytecode or path traversal entry. The same sealed archive FD stays open
+throughout all control imports. Private adapters may only be wired in separately
+reviewed trusted control code; default None remains a hard refusal.
+
 
 ```bash
-sudo -- /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/python3 -I -B - <<'PY'
-import errno, hashlib, json, os, pathlib, re, stat, tempfile, time
+# UNAPPROVED: the current Workflow/CLI still refuse; do not execute this template.
+# The adopted single job must have timeout-minutes: 20, run_attempt=1, no retry.
+# timeout covers bootstrap reads/imports and the complete harness. TERM at 1140s,
+# KILL after a further 5s; the provider's outside-job schedule is mandatory too.
+sudo -- /usr/bin/timeout --signal=TERM --kill-after=5s 1140s \
+  /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/python3 -I -B - <<'PY'
+import fcntl, hashlib, io, json, os, re, stat, sys, zipfile
+def require(condition, code):
+    if not condition:
+        raise SystemExit(code)
 EXPECTED_PACKET_SHA256 = "UNSET_PM_APPROVAL_REQUIRED"
-if not re.fullmatch(r"[0-9a-f]{64}", EXPECTED_PACKET_SHA256):
-    raise SystemExit("OS_ACCEPTANCE_NOT_APPROVED")
-packet = pathlib.Path("/var/lib/opscue-acceptance/approved.json")
-info = packet.lstat()
-assert stat.S_ISREG(info.st_mode) and info.st_uid == 0 and stat.S_IMODE(info.st_mode) == 0o400
-raw = packet.read_bytes()
-assert len(raw) <= 1048576 and hashlib.sha256(raw).hexdigest() == EXPECTED_PACKET_SHA256
-plan = json.loads(raw)
-assert plan["attempt"] == 1 and plan["operator_id"] != plan["approver_id"]
-assert plan["scope"] == "synthetic-os-primitives-only" and time.time() < plan["expires_epoch"]
-assert re.fullmatch(r"[0-9a-f]{40}", plan["control_sha"])
-assert re.fullmatch(r"[0-9a-f]{64}", plan["toolchain_digest"])
-# Bootstrap image provenance must already be verified independently by PM.
-for name, digest in plan["bootstrap_files"].items():
-    assert name.startswith("/usr/") or name.startswith("/lib")
-    assert hashlib.sha256(pathlib.Path(name).read_bytes()).hexdigest() == digest
-manifest = plan["manifest"]
-files = {}
-for item in manifest:
-    source = pathlib.Path(plan["files"][item["path"]])
-    st = source.lstat()
-    assert stat.S_ISREG(st.st_mode) and st.st_uid == 0 and not st.st_mode & 0o022
-    data = source.read_bytes()
-    assert hashlib.sha256(data).hexdigest() == item["sha256"]
-    files[item["path"]] = data
-assert {x["path"] for x in manifest if x["role"] == "input"} == {"/work/probe.txt"}
-assert files["/work/probe.txt"] == b"opscue-os-probe-v1\n"
-# Verify toolchain/control manifests against the separately approved packet.
-encode = lambda value: json.dumps(value,sort_keys=True,separators=(",",":")).encode()
-assert hashlib.sha256(encode([x for x in manifest if x["role"]=="toolchain"])).hexdigest() == plan["toolchain_digest"]
-control_manifest = [x for x in manifest if x['role']=='control']
-assert hashlib.sha256(encode(control_manifest)).hexdigest() == plan['control_digest']
-control_root = pathlib.Path(plan['verified_control_root'])
-expected_control = {x['path'].removeprefix('/control/') for x in control_manifest}
-actual_control = {str(p.relative_to(control_root)) for p in (control_root/'control').rglob('*') if p.is_file()}
-assert actual_control == expected_control
-for item in control_manifest:
-    source = pathlib.Path(plan['files'][item['path']])
-    assert source == control_root / item['path'].removeprefix('/control/')
-    assert all(not p.is_symlink() for p in [source, *source.parents])
-# All control files are now tied to the independently approved packet/commit.
-import sys
-sys.path.insert(0,plan["verified_control_root"])
-from control.acquire import SealedBundle
-from control.linux_driver import LinuxDriver
-from control.supervisor import supervise
-used = pathlib.Path("/var/lib/opscue-acceptance/used") / (str(plan["run_id"]) + "-1")
-claim = os.open(used, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-os.write(claim, raw); os.fsync(claim); os.close(claim)
-# PM must also consume this run in the independent record; VM-local markers
-# alone cannot prevent replay on another VM. Failure never refunds consumption.
-evidence = pathlib.Path('/var/lib/opscue-acceptance/evidence') / str(plan['run_id'])
-evidence.mkdir(mode=0o700)
-with tempfile.TemporaryDirectory(prefix="opscue-os-") as scratch:
-    roots = [pathlib.Path(scratch)/name for name in ("input","toolchain","runs")]
-    for root in roots: root.mkdir(mode=0o700)
-    def release_check():
-        assert time.time() < plan["expires_epoch"]
-        bundle.recheck()
-    for mode in ("os-normal","os-forced","file-violation","network-violation"):
-        bundle = SealedBundle(files,manifest)
-        try:
-            bundle.recheck()
-            seals = []
-            for entry, fd, original in bundle.entries:
-                if entry['role'] != 'input': continue
-                for mutation in (lambda: os.write(fd,b'x'), lambda: os.ftruncate(fd,original.st_size+1), lambda: os.ftruncate(fd,original.st_size-1)):
-                    try: mutation()
-                    except OSError as error: assert error.errno == errno.EPERM
-                    else: raise RuntimeError('sealed input mutation accepted')
-                seals.append(dict(path=entry['path'],sha256=entry['sha256'],inode=original.st_ino,
-                                  seals=bundle.fcntl.fcntl(fd,bundle.fcntl.F_GET_SEALS)))
-            (evidence/(mode+'-seals.json')).write_text(json.dumps(seals))
-            driver = LinuxDriver(plan["verified_control_root"],str(roots[0]),
-                                 str(roots[1]),str(roots[2]),bundle=bundle,pre_release=release_check)
-            capture = driver.capture
-            def capture_evidence(handle):
-                observed = capture(handle)
-                (evidence/(mode+'-namespaces.json')).write_text(json.dumps(observed))
-                return observed
-            driver.capture = capture_evidence
-            result = supervise(driver,mode)
-            assert result["observed"] and result["executionAuthorized"] is False
-            # Trusted outer observer, not candidate output, supplies mount evidence.
-            (evidence/(mode+".json")).write_text(json.dumps(result))
-        finally:
-            bundle.close()
-    bundle = SealedBundle(files,manifest)
+EXPECTED_CONTROL_ARCHIVE_SHA256 = "UNSET_PM_APPROVAL_REQUIRED"
+EXPECTED_CONTROL_SHA = "UNSET_PM_APPROVAL_REQUIRED"
+def pin(value, length):
+    return re.fullmatch('[0-9a-f]{'+str(length)+'}',value) is not None and set(value) != {'0'}
+require(pin(EXPECTED_PACKET_SHA256,64) and pin(EXPECTED_CONTROL_ARCHIVE_SHA256,64)
+        and pin(EXPECTED_CONTROL_SHA,40), 'OS_ACCEPTANCE_NOT_APPROVED')
+def trusted_open(path, *, directory=False):
+    """Linux openat walk. Hold every parent FD until the next verified open."""
+    require(sys.platform == 'linux' and type(path) is str and path.startswith('/'), 'TRUSTED_PATH')
+    parts = path.split('/')[1:]
+    require(parts and all(re.fullmatch(r'[A-Za-z0-9_.-]+',part) and part not in ('.','..')
+                          for part in parts), 'TRUSTED_PATH')
+    fd = os.open('/',os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
     try:
-        driver = LinuxDriver(plan["verified_control_root"],str(roots[0]),str(roots[1]),
-                             str(roots[2]),bundle=bundle,pre_release=release_check)
-        def observation_failure(_pid):
-            raise PermissionError("synthetic observation failure")
-        driver.observer.capture = observation_failure
-        try:
-            supervise(driver,"os-normal")
-        except PermissionError:
-            pass
-        else:
-            raise RuntimeError("observation failure was accepted")
+        for index, part in enumerate(parts):
+            parent = os.fstat(fd)
+            require(stat.S_ISDIR(parent.st_mode) and parent.st_uid == 0
+                    and not parent.st_mode & 0o022, 'TRUSTED_PARENT')
+            is_dir = index < len(parts)-1 or directory
+            flags = os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK
+            if is_dir: flags |= os.O_DIRECTORY
+            child = os.open(part,flags,dir_fd=fd)
+            os.close(fd)
+            fd = child
+        info = os.fstat(fd)
+        require(info.st_uid == 0 and not info.st_mode & 0o022
+                and (stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode)),
+                'TRUSTED_OBJECT')
+        return fd
+    except Exception:
+        os.close(fd)
+        raise
+
+def trusted_read(path, maximum, *, private=False):
+    require(type(maximum) is int and 0 < maximum <= 268435456, 'READ_LIMIT')
+    fd = trusted_open(path)
+    try:
+        before = os.fstat(fd)
+        require(before.st_size <= maximum and before.st_nlink == 1
+                and (not private or stat.S_IMODE(before.st_mode) == 0o400), 'TRUSTED_FILE')
+        chunks, count = [], 0
+        while True:
+            data = os.read(fd,min(65536,maximum+1-count))
+            if not data: break
+            chunks.append(data); count += len(data)
+            require(count <= maximum, 'READ_LIMIT')
+        after = os.fstat(fd)
+        require((before.st_dev,before.st_ino,before.st_size,before.st_mtime_ns,before.st_ctime_ns) ==
+                (after.st_dev,after.st_ino,after.st_size,after.st_mtime_ns,after.st_ctime_ns)
+                and count == before.st_size, 'READ_CHANGED')
+        return b''.join(chunks)
     finally:
-        bundle.close()
-    # Operator captures sanitized evidence into PM's private store BEFORE disposal.
-    print("OS primitive cases complete; observation-failure cleanup is NOT proven; destroy VM")
+        os.close(fd)
+raw = trusted_read('/var/lib/opscue-acceptance/approved.json',131072,private=True)
+archive = trusted_read('/var/lib/opscue-acceptance/control.zip',8388608)
+require(hashlib.sha256(raw).hexdigest() == EXPECTED_PACKET_SHA256, 'PACKET_DIGEST')
+require(hashlib.sha256(archive).hexdigest() == EXPECTED_CONTROL_ARCHIVE_SHA256, 'CONTROL_DIGEST')
+# Archive digest/commit association must have independent authenticated provenance,
+# not just a commit label inside the ZIP. No filesystem code path is imported.
+with zipfile.ZipFile(io.BytesIO(archive)) as source:
+    entries = source.infolist()
+    names = [entry.filename for entry in entries]
+    require(0 < len(entries) <= 64 and len(names) == len(set(names))
+            and 'CONTROL_SHA' in names and 'control/__init__.py' in names, 'CONTROL_LAYOUT')
+    for entry in entries:
+        require(entry.filename == 'CONTROL_SHA' or
+                re.fullmatch(r'control/[A-Za-z0-9_-]+\.(py|sh|txt)',entry.filename), 'CONTROL_PATH')
+        require(entry.compress_type == zipfile.ZIP_STORED and entry.file_size <= 200000
+                and stat.S_IFMT(entry.external_attr >> 16) in (0,stat.S_IFREG), 'CONTROL_TYPE')
+        source.read(entry.filename)  # bounded, stored members; validates CRC before import
+    require(source.read('CONTROL_SHA').decode('ascii').strip() == EXPECTED_CONTROL_SHA, 'CONTROL_COMMIT')
+fd = os.memfd_create('opscue-trusted-control',os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING)
+try:
+    offset = 0
+    while offset < len(archive):
+        count = os.write(fd,archive[offset:])
+        require(count > 0,'CONTROL_WRITE')
+        offset += count
+    os.fchmod(fd,0o400)
+    mask = fcntl.F_SEAL_WRITE | fcntl.F_SEAL_GROW | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_SEAL
+    fcntl.fcntl(fd,fcntl.F_ADD_SEALS,mask)
+    require(fcntl.fcntl(fd,fcntl.F_GET_SEALS) & mask == mask,'CONTROL_SEALS')
+    os.lseek(fd,0,os.SEEK_SET)
+    sys.path.insert(0, "/proc/self/fd/" + str(fd))
+    from control.cli import run_os_acceptance
+    # Deliberately disconnected. Real runtime/ledger/lifecycle/case adapters must
+    # be separately reviewed, digest-pinned and adopted in trusted code.
+    # No adapter module/path/callable is ever accepted from approved.json.
+    run_os_acceptance(raw,EXPECTED_PACKET_SHA256,archive)
+finally:
+    os.close(fd)
 PY
 ```
 
-Before approving the template, freeze its actual packet/source/toolchain hashes,
-root-owned source closure/import path and independently consumed run reservation.
-The placeholder must not be filled from candidate JSON or a self-reported hash.
-The control SHA/complete control manifest must be verified before Python imports.
-The command is a review candidate, not a substitute for those preconditions.
 
-Expected cases: os-normal exit0 with detached descendants/listener reclaimed;
-os-forced exit124 after12s with kill-after5s and whole namespace/listener reclaimed;
-file/network violations exit1 before probe/test release with no listener. For
-observational denial, no accepted result, no further case/retry, abort outer group
-and destroy the entire VM; do not claim zero residue without external evidence.
-The first observed failure ends the command; preserve private failure evidence.
+Expected cases are unchanged: normal exit0 with detached descendants/listener
+reclaimed; forced exit124 after12s plus5s kill grace; file/network violations
+exit1 before test release. The last case injects a unique typed observation
+denial, records rejection and cleanupVerified:false, and requires whole-VM
+disposal. It cannot turn unrelated PermissionError or cleanup errors into a PASS.
 
-Immutability evidence: held-FD hash/identity/owner/mode/seal mask, attempted root
-write/grow/shrink refusal (one-off OS evidence still required), and outside
-read-only mount IDs before boot release. Success must include original byte/hash
-match after run. Candidate markers cannot prove these properties.
+The independent backend must atomically bind record ID, packet digest, actual
+run ID/attempt, operator/PM approver, control/archive/image/kernel/bootstrap/
+toolchain/command digests, expiry and OS-only scope. A reservation is consumed
+even on later failure; unknown transaction outcomes are not retried. Its runtime
+verification and lease checks must authenticate actual GitHub/Environment facts.
+The test-only in-memory ledger is not durable authority. No real private backend
+or credentials are provisioned in this change.
 
-Resource/cleanup limits: at most four positive/refusal modes plus one observation
-failure, one VM/run, no retries; mode wall limits180s (forced12s+5s kill grace),
-overall20 minutes. No paid runner or artifact upload. If JPY0 is not confirmed,
-stop. On any uncertain cleanup, immediately stop/discard the entire VM. PM saves
-sanitized evidence first; destroy scratch only within its verified absolute path,
-close all held FDs, terminate the run and confirm VM disposal. Never reuse the
-VM/packet/reservation; recovery needs a fresh explicit PM approval and run.
+The lifecycle adapter must verify a provider/platform deadline bound to the same
+run/attempt, single ubuntu-24.04 VM/job, 1200s limit and hard stop/disposal scheduled
+**outside** the tested process/namespace. It must use bounded control-plane calls
+within the timeout grace, retain a private failure record even if local storage
+fails, and honor an idempotent disposal request. No successful request receipt may
+be represented as a completed disposal receipt. No real lifecycle service is
+implemented; unavailable/unknown functions cause refusal before cases.
+
+Private evidence includes the packet/command/artifact identities, monotonic
+timeline, consumed lease reference, case exits, held FD hashes/owner/mode/seals,
+root write/grow/shrink refusals, outside input mount IDs, namespaces and process/
+listener observations. Every case factory must persist supervisor.log and
+failure/observation evidence before close; close must not delete unsaved logs.
+No public artifact upload or approval record in Actions logs. If evidence cannot
+be preserved, fail the acceptance and still stop/dispose the VM. PM independently
+verifies provider disposal after job termination. Storage must survive VM loss;
+its actual private destination/transport is still unassigned.
+
+Stop immediately on mismatch, expired/replayed grant, missing feature, failed
+observation, residue, failed evidence storage, or unknown watchdog/disposal result.
+Never weaken the requirements for missing Landlock: sealed memfd/read-only mount/
+privilege separation still need OS proof. No automatic restart, retry, refund,
+migration/DB/Auth operation or fallback to Windows/legacy. Recovery requires new
+independent approval/record/run; do not reuse the VM. Environment creation,
+package acquisition, privileged execution and Workflow adoption remain separate.
+
 
 ## Validation Web environment: one approval-controlled manual procedure
 

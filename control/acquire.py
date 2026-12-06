@@ -50,6 +50,7 @@ def stage_verified(verified, destination):
 
 # Root-only OS adapter; static tests replace all kernel calls.
 import hashlib
+import json
 import os
 import re
 import stat
@@ -215,3 +216,89 @@ class GitBundleReader:
             files[target] = data
         require(len(files) == len(self.manifest), 'SOURCE_DUPLICATE')
         return self.inputs,files,self.manifest,commits
+
+def trusted_open(path, *, directory=False):
+    """Linux openat walk. Hold every parent FD until the next verified open."""
+    require(sys.platform == 'linux' and type(path) is str and path.startswith('/'), 'TRUSTED_PATH')
+    parts = path.split('/')[1:]
+    require(parts and all(re.fullmatch(r'[A-Za-z0-9_.-]+',part) and part not in ('.','..')
+                          for part in parts), 'TRUSTED_PATH')
+    fd = os.open('/',os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        for index, part in enumerate(parts):
+            parent = os.fstat(fd)
+            require(stat.S_ISDIR(parent.st_mode) and parent.st_uid == 0
+                    and not parent.st_mode & 0o022, 'TRUSTED_PARENT')
+            is_dir = index < len(parts)-1 or directory
+            flags = os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK
+            if is_dir: flags |= os.O_DIRECTORY
+            child = os.open(part,flags,dir_fd=fd)
+            os.close(fd)
+            fd = child
+        info = os.fstat(fd)
+        require(info.st_uid == 0 and not info.st_mode & 0o022
+                and (stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode)),
+                'TRUSTED_OBJECT')
+        return fd
+    except Exception:
+        os.close(fd)
+        raise
+
+def trusted_read(path, maximum, *, private=False):
+    require(type(maximum) is int and 0 < maximum <= 268435456, 'READ_LIMIT')
+    fd = trusted_open(path)
+    try:
+        before = os.fstat(fd)
+        require(before.st_size <= maximum and before.st_nlink == 1
+                and (not private or stat.S_IMODE(before.st_mode) == 0o400), 'TRUSTED_FILE')
+        chunks, count = [], 0
+        while True:
+            data = os.read(fd,min(65536,maximum+1-count))
+            if not data: break
+            chunks.append(data); count += len(data)
+            require(count <= maximum, 'READ_LIMIT')
+        after = os.fstat(fd)
+        require((before.st_dev,before.st_ino,before.st_size,before.st_mtime_ns,before.st_ctime_ns) ==
+                (after.st_dev,after.st_ino,after.st_size,after.st_mtime_ns,after.st_ctime_ns)
+                and count == before.st_size, 'READ_CHANGED')
+        return b''.join(chunks)
+    finally:
+        os.close(fd)
+
+class PrivateEvidence:
+    """Pinned private directory; child names are derived only from validated IDs."""
+    def __init__(self, run_id, attempt, root='/var/lib/opscue-acceptance/evidence'):
+        require(type(run_id) is str and re.fullmatch(r'[1-9][0-9]{0,19}',run_id)
+                and type(attempt) is int and attempt == 1, 'EVIDENCE_ID')
+        self.parent = trusted_open(root,directory=True)
+        self.fd = None
+        try:
+            require(stat.S_IMODE(os.fstat(self.parent).st_mode) == 0o700, 'EVIDENCE_PRIVATE')
+            name = 'run-'+run_id+'-attempt-1'
+            os.mkdir(name,0o700,dir_fd=self.parent)
+            self.fd = os.open(name,os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC,dir_fd=self.parent)
+            os.fsync(self.parent)
+        except Exception:
+            self.close()
+            raise
+
+    def write(self, name, value):
+        require(name in ('started','result','failure','cleanup','disposal'), 'EVIDENCE_NAME')
+        data = json.dumps(value,sort_keys=True,separators=(',',':'),allow_nan=False).encode()
+        require(len(data) <= 65536, 'EVIDENCE_SIZE')
+        fd = os.open(name+'.json',os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+                     0o600,dir_fd=self.fd)
+        try:
+            offset = 0
+            while offset < len(data):
+                count = os.write(fd,data[offset:])
+                require(count > 0, 'EVIDENCE_WRITE')
+                offset += count
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.fsync(self.fd)
+
+    def close(self):
+        if self.fd is not None: os.close(self.fd); self.fd = None
+        if self.parent is not None: os.close(self.parent); self.parent = None

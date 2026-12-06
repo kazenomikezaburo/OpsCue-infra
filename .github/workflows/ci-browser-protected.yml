@@ -11,7 +11,7 @@ permissions:
 jobs:
   adoption-required:
     runs-on: ubuntu-24.04
-    timeout-minutes: 1
+    timeout-minutes: 20
     steps:
       - name: Refuse before checkout, setup, Environment or privileged execution
         shell: bash

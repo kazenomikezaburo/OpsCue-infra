@@ -106,3 +106,48 @@ class LinuxObserver:
 
     def close(self, observation):
         os.close(observation['network_fd'])
+
+class SyntheticObservationDenied(PermissionError):
+    pass
+
+class AcceptanceDeadline:
+    """External hard-stop/disposal schedule plus local checks; never a local timer alone."""
+    def __init__(self, lifecycle, packet, clock=None):
+        import time
+        require(lifecycle is not None, 'LIFECYCLE_DISCONNECTED')
+        self.lifecycle, self.packet = lifecycle, packet
+        self.clock = time.monotonic if clock is None else clock
+        self.started = self.clock()
+        receipt = lifecycle.arm_deadline_and_disposal(dict(packet),1200)
+        require(type(receipt) is dict and receipt.get('run_id') == packet['run_id']
+                and type(receipt.get('attempt')) is int and receipt['attempt'] == 1
+                and type(receipt.get('budget_seconds')) is int and receipt['budget_seconds'] == 1200
+                and receipt.get('outside_test_process') is True
+                and receipt.get('hard_stop') is True
+                and receipt.get('disposal_scheduled') is True, 'DEADLINE_NOT_ARMED')
+        lifecycle.verify_deadline(receipt,dict(packet))
+        self.receipt = receipt
+
+    def check(self):
+        require(self.clock()-self.started < 1200, 'OVERALL_DEADLINE')
+        self.lifecycle.check_deadline(self.receipt,dict(self.packet))
+
+    def install_termination_handler(self):
+        import signal
+        self.previous_term = signal.getsignal(signal.SIGTERM)
+        def interrupted(_signal,_frame):
+            raise Refused('OVERALL_DEADLINE')
+        signal.signal(signal.SIGTERM,interrupted)
+
+    def restore_termination_handler(self):
+        import signal
+        if hasattr(self,'previous_term'):
+            signal.signal(signal.SIGTERM,self.previous_term)
+
+    def dispose(self):
+        receipt = self.lifecycle.request_disposal(dict(self.packet))
+        require(type(receipt) is dict and receipt.get('run_id') == self.packet['run_id']
+                and type(receipt.get('attempt')) is int and receipt['attempt'] == 1
+                and receipt.get('state') == 'requested', 'DISPOSAL_NOT_ACKNOWLEDGED')
+        self.lifecycle.verify_disposal_request(receipt,dict(self.packet))
+        return receipt

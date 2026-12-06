@@ -108,3 +108,125 @@ def prepare_connection(token, record_id, policy, *, identity=None, ledger=None,
     except Exception:
         if bundle is not None: bundle.close()
         raise
+
+def run_os_acceptance(raw, expected_digest, control_archive, *, runtime=None, ledger=None,
+                      lifecycle=None, case_factory=None, evidence_factory=None,
+                      wall_clock=None, monotonic=None):
+    """Closed OS-only orchestration. Trusted adapters are never loaded from a packet."""
+    import time
+    from .approval import validate_os_packet, consume_os_packet
+    from .acquire import PrivateEvidence
+    from .supervisor import AcceptanceDeadline, SyntheticObservationDenied, supervise
+    require(type(runtime) is dict and ledger is not None and lifecycle is not None
+            and callable(case_factory), 'OS_ACCEPTANCE_DISCONNECTED')
+    wall_clock = time.time if wall_clock is None else wall_clock
+    packet = validate_os_packet(raw,expected_digest,runtime,wall_clock())
+    require(type(control_archive) is bytes
+            and sha256(control_archive).hexdigest() == packet['control_archive_digest'], 'CONTROL_ARCHIVE')
+    require(all(callable(getattr(lifecycle,name,None)) for name in (
+        'arm_deadline_and_disposal','verify_deadline','check_deadline',
+        'request_disposal','verify_disposal_request','record_failure')), 'LIFECYCLE_DISCONNECTED')
+    evidence_factory = PrivateEvidence if evidence_factory is None else evidence_factory
+    evidence, guard, lease, primary = None, None, None, None
+    errors, results = [], []
+    phase = 'runtime'
+    try:
+        require(isinstance(ledger,PrivateLedger) and ledger.backend is not None
+                and callable(getattr(ledger.backend,'verify_os_runtime',None)), 'OS_RUNTIME_DISCONNECTED')
+        ledger.backend.verify_os_runtime(dict(runtime),expected_digest)
+        phase = 'deadline'
+        guard = AcceptanceDeadline(lifecycle,packet,clock=monotonic)
+        guard.install_termination_handler()
+        phase = 'reservation'
+        lease = consume_os_packet(ledger,packet,expected_digest)
+        phase = 'evidence'
+        evidence = evidence_factory(packet['run_id'],packet['attempt'])
+        evidence.write('started',dict(run_id=packet['run_id'],attempt=1,
+                       packet_digest=expected_digest,control_sha=packet['control_sha']))
+        def check():
+            guard.check()
+            require(packet['issued_at'] <= wall_clock() < packet['expires_at'], 'PACKET_EXPIRED')
+            ledger.backend.check_os_lease(lease,dict(packet),expected_digest)
+        for mode in ('os-normal','os-forced','file-violation','network-violation','observation-failure'):
+            phase = mode
+            check()
+            case, denial, case_failure = None, None, None
+            try:
+                # A factory may acquire bytes/create resources only AFTER the atomic consumption.
+                case = case_factory(dict(packet),lease,mode,check)
+                check()
+                original = case.driver.pre_release
+                def release():
+                    check()
+                    original()
+                case.driver.pre_release = release
+                if mode == 'observation-failure':
+                    # The case factory injects a typed observation denial into the real observer.
+                    denial = SyntheticObservationDenied('SYNTHETIC_OBSERVATION_DENIED')
+                    def deny_observation(_pid):
+                        raise denial
+                    case.driver.observer.capture = deny_observation
+                    result = supervise(case.driver,'os-normal')
+                    raise RuntimeError('OBSERVATION_FAILURE_ACCEPTED')
+                result = supervise(case.driver,mode)
+                check()
+                results.append(result)
+            except SyntheticObservationDenied as error:
+                if mode != 'observation-failure' or error is not denial:
+                    case_failure = error
+                else:
+                    # Expected refusal, not proof of cleanup; whole-VM disposal still required.
+                    results.append(dict(mode=mode,refused=True,cleanupVerified=False,executionAuthorized=False))
+            except BaseException as error:
+                case_failure = error
+            finally:
+                if case is not None:
+                    for action in (lambda: case.persist_evidence(evidence), case.close):
+                        try: action()
+                        except BaseException as cleanup_error:
+                            if case_failure is None: case_failure = cleanup_error
+                            else: errors.append(type(cleanup_error).__name__)
+            if case_failure is not None:
+                raise case_failure
+        phase = 'result'
+        evidence.write('result',dict(cases=results,executionAuthorized=False,
+                                     acceptanceComplete=False,disposal='pending'))
+    except BaseException as error:
+        primary = error
+        report = dict(run_id=packet['run_id'],attempt=1,phase=phase,error_type=type(error).__name__,secondary_errors=list(errors),
+                      executionAuthorized=False,acceptanceComplete=False)
+        try:
+            if evidence is not None: evidence.write('failure',report)
+            else: lifecycle.record_failure(report)
+        except BaseException as storage_error:
+            errors.append(type(storage_error).__name__)
+            try: lifecycle.record_failure(report)
+            except BaseException as fallback_error: errors.append(type(fallback_error).__name__)
+    finally:
+        # Every valid/connected attempt requests disposal, even arming/storage/consumption failure.
+        try:
+            receipt = (guard.dispose() if guard is not None else lifecycle.request_disposal(dict(packet)))
+            require(type(receipt) is dict and receipt.get('state') == 'requested'
+                    and receipt.get('run_id') == packet['run_id']
+                    and type(receipt.get('attempt')) is int and receipt['attempt'] == 1, 'DISPOSAL_ACK')
+            if guard is None: lifecycle.verify_disposal_request(receipt,dict(packet))
+            if evidence is not None:
+                evidence.write('disposal',dict(state='requested',run_id=packet['run_id'],attempt=1,
+                                               completionVerified=False))
+        except BaseException as disposal_error:
+            errors.append(type(disposal_error).__name__)
+            try:
+                lifecycle.record_failure(dict(run_id=packet['run_id'],attempt=1,phase='disposal',
+                                              error_type=type(disposal_error).__name__))
+            except BaseException as fallback_error: errors.append(type(fallback_error).__name__)
+        if guard is not None:
+            try: guard.restore_termination_handler()
+            except BaseException as restore_error: errors.append(type(restore_error).__name__)
+        if evidence is not None:
+            try: evidence.close()
+            except BaseException as close_error: errors.append(type(close_error).__name__)
+    if primary is not None or errors:
+        # Do not leak private transport exception messages into public Actions logs.
+        from .approval import Refused
+        raise Refused('OS_ACCEPTANCE_FAILED:'+phase+':'+(type(primary).__name__ if primary else 'cleanup')) from None
+    return dict(executionAuthorized=False,acceptanceComplete=False,disposal='pending_external_confirmation')

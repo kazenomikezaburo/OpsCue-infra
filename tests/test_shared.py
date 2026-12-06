@@ -377,5 +377,211 @@ class GitConnectionTests(unittest.TestCase):
             with self.assertRaises(Refused): reader(record)
         self.assertFalse(any(word in call for call in calls for word in ('checkout','archive','clone','fetch')))
 
+
+
+class OSBlockerTests(unittest.TestCase):
+    def packet(self):
+        import json
+        from control.cli import canonical
+        packet=dict(scope='synthetic-os-primitives-only',run_id='123',attempt=1,
+                    operator_id='1',approver_id='2',issued_at=900,expires_at=1100,
+                    control_sha='a'*40,control_archive_digest='a'*64,image_digest='b'*64,
+                    kernel_digest='c'*64,bootstrap_digest='d'*64,toolchain_digest='e'*64,
+                    command_digest='f'*64,runner='ubuntu-24.04',job_count=1,
+                    budget_seconds=1200,automatic_retry=False,record_id='SYNTHETIC_ONLY')
+        runtime=dict(packet,pm_id='2')
+        return packet,runtime,canonical(packet)
+
+    def test_packet_traversal_boolean_unknown_nan_expiry_and_zero_pins(self):
+        from control.approval import validate_os_packet
+        import json
+        packet,runtime,_=self.packet()
+        changes=[dict(run_id='/tmp/escape'),dict(run_id='../bad'),dict(run_id='01'),
+                 dict(attempt=True),dict(attempt=2),dict(job_count=True),dict(budget_seconds=True),
+                 dict(operator_id='2'),dict(approver_id='3'),dict(expires_at=float('inf')),
+                 dict(expires_at=1000),dict(issued_at=1001),dict(expires_at=2201),
+                 dict(control_sha='0'*40),dict(control_archive_digest='A'*64),
+                 dict(automatic_retry=True),dict(extra='unknown')]
+        for change in changes:
+            bad=dict(packet)
+            bad.update(change)
+            raw=json.dumps(bad,separators=(',',':')).encode()
+            with self.subTest(change=change),self.assertRaises(Refused):
+                validate_os_packet(raw,sha256(raw).hexdigest(),runtime,1000)
+        raw=b'{"run_id":"1","run_id":"2"}'
+        with self.assertRaises(Refused): validate_os_packet(raw,sha256(raw).hexdigest(),runtime,1000)
+
+    def test_packet_wrong_runtime_pin_and_unapproved_digest(self):
+        from control.approval import validate_os_packet
+        packet,runtime,raw=self.packet()
+        for field in ('run_id','operator_id','control_sha','kernel_digest','command_digest','runner','job_count','budget_seconds','automatic_retry'):
+            changed=dict(runtime); changed[field]='9'
+            with self.assertRaises(Refused): validate_os_packet(raw,sha256(raw).hexdigest(),changed,1000)
+        for digest in ('UNSET','0'*64,'f'*64):
+            with self.assertRaises(Refused): validate_os_packet(raw,digest,runtime,1000)
+
+    def test_disconnected_or_test_ledger_never_consumes(self):
+        from control.approval import consume_os_packet
+        packet,_,raw=self.packet()
+        for ledger in (None,PrivateLedger(),PrivateLedger(SyntheticAtomicLedger(packet))):
+            with self.assertRaises(Refused): consume_os_packet(ledger,packet,sha256(raw).hexdigest())
+
+    def environment(self):
+        from control.cli import canonical
+        import json
+        packet,runtime,_=self.packet()
+        archive=b'synthetic archive not executable'
+        packet['control_archive_digest']=sha256(archive).hexdigest()
+        runtime['control_archive_digest']=packet['control_archive_digest']
+        raw=canonical(packet)
+        events=[]
+        backend=SimpleNamespace(synthetic_only=False,verify_os_runtime=Mock(),
+             consume_os_once=Mock(side_effect=lambda *args: events.append('consume') or 'opaque-test-lease'),
+             check_os_lease=Mock())
+        lifecycle=Mock()
+        lifecycle.arm_deadline_and_disposal.return_value=dict(run_id='123',attempt=1,budget_seconds=1200,
+                          outside_test_process=True,hard_stop=True,disposal_scheduled=True)
+        lifecycle.request_disposal.side_effect=lambda *args: events.append('dispose') or dict(run_id='123',attempt=1,state='requested')
+        evidence=Mock()
+        def factory(p,lease,mode,check):
+            events.append('factory')
+            driver=FakeAdapter()
+            driver.pre_release=Mock()
+            driver.exit=124 if mode=='os-forced' else 1 if mode in ('file-violation','network-violation') else 0
+            driver.observer=SimpleNamespace(capture=Mock())
+            if mode=='observation-failure':
+                driver.capture=lambda handle: driver.observer.capture(123)
+            return SimpleNamespace(driver=driver,persist_evidence=Mock(),close=Mock())
+        args=dict(runtime=runtime,ledger=PrivateLedger(backend),lifecycle=lifecycle,
+                  case_factory=Mock(side_effect=factory),evidence_factory=Mock(return_value=evidence),
+                  wall_clock=lambda:1000,monotonic=lambda:0)
+        return packet,raw,archive,args,backend,lifecycle,evidence,events
+
+    def invoke(self, raw, archive, args):
+        from control.cli import run_os_acceptance
+        from control.supervisor import AcceptanceDeadline
+        with patch.object(AcceptanceDeadline,'install_termination_handler'), patch.object(AcceptanceDeadline,'restore_termination_handler'):
+            return run_os_acceptance(raw,sha256(raw).hexdigest(),archive,**args)
+
+    def test_ambiguous_consumption_never_retries_or_builds_case(self):
+        _,raw,archive,args,backend,lifecycle,_,events=self.environment()
+        backend.consume_os_once.side_effect=TimeoutError('synthetic ambiguity')
+        with self.assertRaises(Refused): self.invoke(raw,archive,args)
+        backend.consume_os_once.assert_called_once()
+        args['case_factory'].assert_not_called()
+        lifecycle.record_failure.assert_called()
+        self.assertEqual(events,['dispose'])
+
+    def test_unarmed_or_expired_deadline_prevents_case_and_disposes(self):
+        for kind in ('unarmed','expired'):
+            _,raw,archive,args,backend,lifecycle,_,events=self.environment()
+            if kind=='unarmed': lifecycle.arm_deadline_and_disposal.return_value['hard_stop']=False
+            else:
+                ticks=iter((0,1200))
+                args['monotonic']=lambda:next(ticks)
+            with self.subTest(kind=kind), self.assertRaises(Refused): self.invoke(raw,archive,args)
+            args['case_factory'].assert_not_called()
+            self.assertEqual(events[-1],'dispose')
+
+    def test_evidence_failure_still_disposes_and_never_refunds(self):
+        _,raw,archive,args,backend,lifecycle,evidence,events=self.environment()
+        evidence.write.side_effect=OSError('synthetic storage failure')
+        with self.assertRaises(Refused): self.invoke(raw,archive,args)
+        backend.consume_os_once.assert_called_once()
+        args['case_factory'].assert_not_called()
+        lifecycle.record_failure.assert_called()
+        self.assertEqual(events,['consume','dispose'])
+        evidence.close.assert_called_once()
+
+    def test_unrelated_permission_error_stops_and_preserves_before_disposal(self):
+        _,raw,archive,args,_,lifecycle,evidence,events=self.environment()
+        case=args['case_factory'].side_effect({},'lease','os-normal',lambda:None)
+        case.driver.capture=Mock(side_effect=PermissionError('unexpected'))
+        args['case_factory']=Mock(return_value=case); events.clear()
+        with self.assertRaises(Refused): self.invoke(raw,archive,args)
+        args['case_factory'].assert_called_once()
+        case.persist_evidence.assert_called_once_with(evidence)
+        case.close.assert_called_once()
+        self.assertEqual(evidence.write.call_args_list[-2].args[0],'failure')
+        self.assertEqual(events,['consume','dispose'])
+
+        for failing_action in ('persist_evidence','close'):
+            _,raw,archive,args,_,_,evidence,_=self.environment()
+            case=args['case_factory'].side_effect({},'lease','os-normal',lambda:None)
+            case.driver.capture=Mock(side_effect=PermissionError('primary'))
+            getattr(case,failing_action).side_effect=OSError('secondary')
+            args['case_factory']=Mock(return_value=case)
+            with self.assertRaises(Refused): self.invoke(raw,archive,args)
+            report=next(call.args[1] for call in evidence.write.call_args_list if call.args[0]=='failure')
+            self.assertEqual(report['error_type'],'PermissionError')
+            self.assertIn('OSError',report['secondary_errors'])
+    def test_disposal_failure_is_not_success_and_expected_denial_not_cleanup_proof(self):
+        _,raw,archive,args,_,lifecycle,evidence,events=self.environment()
+        lifecycle.request_disposal.side_effect=TimeoutError('synthetic disposal unknown')
+        with self.assertRaises(Refused): self.invoke(raw,archive,args)
+        lifecycle.record_failure.assert_called()
+        result=next(call.args[1] for call in evidence.write.call_args_list if call.args[0]=='result')
+        self.assertFalse(result['acceptanceComplete'])
+        self.assertFalse(result['cases'][-1]['cleanupVerified'])
+
+    def test_termination_handler_raises_instead_of_silently_continuing(self):
+        from control.supervisor import AcceptanceDeadline
+        guard=object.__new__(AcceptanceDeadline)
+        with patch('signal.getsignal',return_value='previous'),patch('signal.signal') as register:
+            guard.install_termination_handler()
+            handler=register.call_args.args[1]
+            with self.assertRaises(Refused): handler(15,None)
+            guard.restore_termination_handler()
+            self.assertEqual(register.call_args.args[1],'previous')
+
+    def test_unsafe_parent_and_symlink_open_never_read_bytes(self):
+        import stat
+        from control.acquire import trusted_open
+        parent=SimpleNamespace(st_mode=stat.S_IFDIR|0o777,st_uid=0)
+        with patch.multiple('control.acquire.os',O_DIRECTORY=1,O_CLOEXEC=2,create=True), patch('control.acquire.sys.platform','linux'), patch('control.acquire.os.open',return_value=3) as opened, patch('control.acquire.os.close'), patch('control.acquire.os.fstat',return_value=parent):
+            with self.assertRaises(Refused): trusted_open('/var/lib/packet')
+            opened.assert_called_once()
+        parent.st_mode=stat.S_IFDIR|0o755
+        with patch.multiple('control.acquire.os',O_DIRECTORY=1,O_CLOEXEC=2,O_NOFOLLOW=4,O_NONBLOCK=8,create=True), patch('control.acquire.sys.platform','linux'), patch('control.acquire.os.open',side_effect=(3,OSError('symlink refused'))) as opened, patch('control.acquire.os.close'), patch('control.acquire.os.fstat',return_value=parent):
+            with self.assertRaises(OSError): trusted_open('/var/lib/packet')
+            self.assertEqual(opened.call_args.kwargs['dir_fd'],3)
+            self.assertTrue(opened.call_args.args[1] & 4)
+        with patch('control.acquire.os.open') as opened:
+            for path in ('relative','/var/../bad','/var//bad'):
+                with self.assertRaises(Refused): trusted_open(path)
+            opened.assert_not_called()
+
+    def test_changed_file_identity_refuses_same_fd_bytes(self):
+        import stat
+        from control.acquire import trusted_read
+        first=SimpleNamespace(st_mode=stat.S_IFREG|0o400,st_uid=0,st_size=4,st_nlink=1,
+                              st_dev=1,st_ino=2,st_mtime_ns=1,st_ctime_ns=1)
+        second=SimpleNamespace(**vars(first));second.st_ino=3
+        with patch('control.acquire.trusted_open',return_value=42) as opened,patch('control.acquire.os.fstat',side_effect=(first,second)),patch('control.acquire.os.read',side_effect=(b'data',b'')),patch('control.acquire.os.close'):
+            with self.assertRaises(Refused): trusted_read('/fixed/packet',100,private=True)
+            opened.assert_called_once_with('/fixed/packet')
+
+    def test_evidence_path_id_and_child_name_reject_without_open(self):
+        from control.acquire import PrivateEvidence
+        with patch('control.acquire.trusted_open') as opened:
+            for run,attempt in (('../bad',1),('/tmp/bad',1),('123',True),('123',2)):
+                with self.assertRaises(Refused): PrivateEvidence(run,attempt)
+            opened.assert_not_called()
+        import stat
+        with patch('control.acquire.trusted_open',return_value=7), patch('control.acquire.os.fstat',return_value=SimpleNamespace(st_mode=stat.S_IFDIR|0o755)), patch('control.acquire.os.close'), patch('control.acquire.os.mkdir') as mkdir:
+            with self.assertRaises(Refused): PrivateEvidence('123',1)
+            mkdir.assert_not_called()
+        evidence=object.__new__(PrivateEvidence)
+        with patch('control.acquire.os.open') as opened:
+            with self.assertRaises(Refused): evidence.write('../bad',{})
+            opened.assert_not_called()
+        evidence.fd=7
+        with patch.multiple('control.acquire.os',O_NOFOLLOW=4,O_CLOEXEC=2,create=True), patch('control.acquire.os.open',return_value=8) as opened, patch('control.acquire.os.write',side_effect=(1,0)), patch('control.acquire.os.close') as closed, patch('control.acquire.os.fsync') as sync:
+            with self.assertRaises(Refused): evidence.write('failure',{})
+            self.assertEqual(opened.call_args.kwargs['dir_fd'],7)
+            closed.assert_called_once_with(8)
+            sync.assert_not_called()
+
+
 if __name__ == '__main__':
     unittest.main()
