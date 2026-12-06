@@ -1,0 +1,166 @@
+name: Static synthetic control checks
+on:
+  pull_request:
+  push:
+    branches: [codex/ci2c-protected-control]
+permissions: {}
+concurrency:
+  group: static-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  static:
+    # Platform isolation exists BEFORE any PR-owned step. No sudo/full VM runner.
+    runs-on: ubuntu-slim
+    timeout-minutes: 8
+    steps:
+      - name: Fetch source as data (no credentials persisted, no submodules)
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          submodules: false
+          lfs: false
+          fetch-depth: 1
+      - name: Fixed Python without cache or dependency installation
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.14.7'
+          check-latest: false
+      - name: Enforce restrictions before importing candidate code
+        shell: bash --noprofile --norc -e {0}
+        run: |
+          python -I -B - <<'PY'
+          import ctypes
+          import errno
+          import os
+          from pathlib import Path
+          import platform
+          import resource
+          import socket
+          import subprocess
+          import sys
+          import tempfile
+          import unittest
+
+          def need(ok, reason):
+              if not ok:
+                  raise SystemExit('STATIC_CI_REFUSED: ' + reason)
+
+          need(sys.version_info[:3] == (3, 14, 7), 'Python pin')
+          need(sys.platform == 'linux' and platform.machine() == 'x86_64', 'platform')
+          need(os.geteuid() != 0, 'non-root required')
+          status = Path('/proc/self/status').read_text()
+          for cap in ('CapInh', 'CapPrm', 'CapEff', 'CapAmb'):
+              line = next(line for line in status.splitlines() if line.startswith(cap + ':'))
+              need(int(line.split()[1], 16) == 0, 'zero capabilities: ' + cap)
+          need(not any(os.path.lexists(p) for p in ('/var/run/docker.sock','/run/docker.sock')), 'host control socket')
+          root = Path.cwd().resolve()
+          scratch = Path(tempfile.mkdtemp(prefix='opscue-static-')).resolve()
+          os.environ.clear()
+          os.environ.update(PATH='/usr/bin:/bin', HOME=str(scratch), TMPDIR=str(scratch),
+                            PYTHONDONTWRITEBYTECODE='1', PYTHONHASHSEED='0')
+          # Syntax parsers consume data only; neither shell source nor Python is evaluated.
+          sources = []
+          for directory in ('control', 'tests'):
+              base = root / directory
+              need(base.is_dir() and not base.is_symlink(), 'source directory')
+              for path in sorted(base.rglob('*.py')):
+                  need(not path.is_symlink() and path.is_file() and path.stat().st_size <= 200_000, 'source type/size')
+                  sources.append(path)
+          for name in ('control/enter-net.sh', 'control/runtime.sh'):
+              path = root / name
+              need(path.is_file() and not path.is_symlink(), 'shell source type')
+              subprocess.run(['/usr/bin/bash','--noprofile','--norc','-n',str(path)],
+                             env={'PATH':'/usr/bin:/bin'}, check=True, timeout=10)
+          libc = ctypes.CDLL(None, use_errno=True)
+          libc.prctl.argtypes = [ctypes.c_int, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong]
+          need(libc.prctl(38,1,0,0,0) == 0, 'no-new-privileges')
+          # Landlock ABI >=3: read-only source/runtime, writable private scratch only.
+          libc.syscall.restype = ctypes.c_long
+          abi = libc.syscall(444,0,0,1)
+          need(abi >= 3, 'Landlock ABI >=3 required')
+          class Ruleset(ctypes.Structure):
+              _fields_ = [('handled_access_fs',ctypes.c_uint64)]
+          class PathRule(ctypes.Structure):
+              _pack_ = 1
+              _fields_ = [('allowed_access',ctypes.c_uint64),('parent_fd',ctypes.c_int32)]
+          handled = (1 << 15) - 1
+          rules = Ruleset(handled)
+          fd = libc.syscall(444,ctypes.byref(rules),ctypes.sizeof(rules),0)
+          need(fd >= 0, 'Landlock ruleset')
+          try:
+              for path, access in ((root,12),(Path(sys.base_prefix).resolve(),12),
+                                   (Path('/usr'),12),(Path('/lib').resolve(),12),
+                                   (Path('/lib64').resolve(),12),(scratch,handled & ~1)):
+                  path_fd = os.open(path,os.O_PATH | os.O_CLOEXEC)
+                  try:
+                      rule = PathRule(access,path_fd)
+                      need(libc.syscall(445,fd,1,ctypes.byref(rule),0) == 0, 'Landlock path rule')
+                  finally:
+                      os.close(path_fd)
+              need(libc.syscall(446,fd,0) == 0, 'Landlock enforce')
+          finally:
+              os.close(fd)
+          # No socket creation/transport, exec, child processes or escape syscall after this.
+          sec = ctypes.CDLL('libseccomp.so.2', use_errno=True)
+          sec.seccomp_init.argtypes = [ctypes.c_uint32]
+          sec.seccomp_init.restype = ctypes.c_void_p
+          sec.seccomp_syscall_resolve_name.argtypes = [ctypes.c_char_p]
+          sec.seccomp_rule_add.argtypes = [ctypes.c_void_p,ctypes.c_uint32,ctypes.c_int,ctypes.c_uint]
+          sec.seccomp_load.argtypes = [ctypes.c_void_p]
+          sec.seccomp_release.argtypes = [ctypes.c_void_p]
+          ctx = sec.seccomp_init(0x7fff0000)
+          need(bool(ctx), 'seccomp context')
+          try:
+              for name in ('socket','socketpair','connect','bind','listen','accept','accept4',
+                           'sendto','sendmsg','sendmmsg','recvfrom','recvmsg','recvmmsg',
+                           'execve','execveat','fork','vfork','clone','clone3',
+                           'ptrace','process_vm_readv','process_vm_writev','pidfd_getfd',
+                           'mount','umount2','unshare','setns','bpf','io_uring_setup',
+                           'open_by_handle_at','kexec_load','init_module','finit_module'):
+                  number = sec.seccomp_syscall_resolve_name(name.encode('ascii'))
+                  need(number >= 0 and sec.seccomp_rule_add(ctx,0x50000 | errno.EPERM,number,0) == 0,
+                       'seccomp rule ' + name)
+              need(sec.seccomp_load(ctx) == 0, 'seccomp enforce')
+          finally:
+              sec.seccomp_release(ctx)
+          resource.setrlimit(resource.RLIMIT_CPU,(60,60))
+          resource.setrlimit(resource.RLIMIT_AS,(512*1024*1024,512*1024*1024))
+          resource.setrlimit(resource.RLIMIT_NOFILE,(64,64))
+          # Prove refusals before importing any candidate module; no remote packet is sent.
+          for family in (socket.AF_INET,socket.AF_INET6,socket.AF_UNIX):
+              try:
+                  value = socket.socket(family,socket.SOCK_STREAM)
+              except OSError as error:
+                  need(error.errno == errno.EPERM, 'socket refusal reason')
+              else:
+                  value.close()
+                  need(False,'socket allowed')
+          try:
+              subprocess.run(['/usr/bin/true'],check=True)
+          except OSError as error:
+              need(error.errno == errno.EPERM,'exec refusal reason')
+          else:
+              need(False,'exec allowed')
+          try:
+              with (root / 'STATIC_CI_MUST_NOT_WRITE').open('xb'):
+                  pass
+          except PermissionError:
+              pass
+          else:
+              need(False,'source write allowed')
+          print('BOUNDARY_READY: non-root; active_capabilities=0; no_new_privs; Landlock; seccomp; no network/exec',flush=True)
+          for path in sources:
+              compile(path.read_bytes(),str(path),'exec')
+          print('Python/Bash syntax OK',flush=True)
+          sys.path.insert(0,str(root))
+          for pattern, expected in (('test_control.py',15),('test_shared.py',10)):
+              suite = unittest.defaultTestLoader.discover('tests',pattern=pattern)
+              need(suite.countTestCases() == expected,'test inventory ' + pattern)
+              result = unittest.TextTestRunner(verbosity=2).run(suite)
+              need(result.wasSuccessful() and result.testsRun == expected and not result.skipped
+                   and not result.expectedFailures and not result.unexpectedSuccesses,'test outcome ' + pattern)
+          print('STATIC_SYNTHETIC_PASS: original=15 shared=10 executionAuthorized:false',flush=True)
+          PY
+# No secrets, id-token, Environment, artifacts, cache, package scripts, candidate
+# shell execution, reusable-workflow entry, or privileged/deployment follow-up.
+# This PR-editable test Workflow is NOT an authorization/control-plane attestation.
