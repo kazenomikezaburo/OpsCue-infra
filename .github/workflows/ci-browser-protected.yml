@@ -1,0 +1,24 @@
+name: OpsCue protected browser control (not adopted)
+on:
+  workflow_dispatch:
+    inputs:
+      approval_id:
+        description: Independent PM record identifier; never a command or candidate ref
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  adoption-required:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 1
+    steps:
+      - name: Refuse before checkout, setup, Environment or privileged execution
+        shell: bash
+        run: |
+          echo 'OPSCUE_CONTROL_NOT_ADOPTED: Workflow/launcher SHAs and independent approval are not adopted.'
+          exit 78
+# No PR/pull_request_target/workflow_run trigger; no reusable workflow entry.
+# No Environment or secret reference is wired, to avoid auto-creating protection.
+# PM must separately adopt this exact Workflow and launcher SHA and authorize
+# live verification. The control CLI also refuses execution unconditionally.
